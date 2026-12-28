@@ -5,7 +5,11 @@
   "main": "index.js",
   "scripts": {
     "start:qa": "node --watch index.js env:qa",
-    "start:dev": "node --watch index.js env:dev"
+    "start:dev": "node --watch index.js env:dev",
+    "test:api": "npm run test:api:qa && npm run test:api:prod",
+    "db:reset": "git checkout -- org-db.json org-db-qa.json",
+    "test:api:qa": "newman run postman/org-api.postman_collection.json -e postman/qa.postman_environment.json -r cli,htmlextra --reporter-htmlextra-export reports/qa-report.html --reporter-htmlextra-title \"Org API - QA\"",
+    "test:api:prod": "newman run postman/org-api.postman_collection.json -e postman/prod.postman_environment.json -r cli,htmlextra --reporter-htmlextra-export reports/prod-report.html --reporter-htmlextra-title \"Org API - PROD (local :3000)\""
   },
   "author": "Nate Taylor",
   "repository": {
@@ -16,5 +20,9 @@
   "dependencies": {
     "express": "^4.21.2",
     "json-server": "^0.17.4"
+  },
+  "devDependencies": {
+    "newman": "^6.2.3",
+    "newman-reporter-htmlextra": "^1.23.1"
   }
 }

@@ -1,18 +1,42 @@
-name: Automated API tests using Postman CLI
+name: API tests (Postman collection via Newman)
 
-on: push
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
 
 jobs:
-  automated-api-tests:
+  api-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install Postman CLI
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Start API under test (QA :3001, PROD :3000)
         run: |
-          curl -o- "https://dl-cli.pstmn.io/install/linux64.sh" | sh
-      - name: Login to Postman CLI
-        run: postman login --with-api-key ${{ secrets.POSTMAN_API_KEY }}
-      - name: Run API tests
-        run: |
-          postman collection run "486493-c2b2f804-523a-4ced-ae27-ecaf2f5af495" -e "486493-40383dfd-f5fa-44a9-bbb2-307d080befe5" -i "486493-c2bce1f1-7cb3-4654-8802-a444c255a7d2"
-          postman collection run "486493-c2b2f804-523a-4ced-ae27-ecaf2f5af495" -e "486493-40383dfd-f5fa-44a9-bbb2-307d080befe5" -i "486493-202c04a7-4794-4e36-b9f6-5122933d6c1e"          
+          node index.js env:qa &
+          node index.js env:dev &
+          for port in 3001 3000; do
+            for i in $(seq 1 30); do curl -sf http://localhost:$port/employees > /dev/null && break; sleep 1; done
+            curl -sf http://localhost:$port/employees > /dev/null || { echo "API on :$port did not start"; exit 1; }
+          done
+
+      - name: Run Postman collection - QA
+        run: npm run test:api:qa
+
+      - name: Run Postman collection - PROD
+        if: always()
+        run: npm run test:api:prod
+
+      - name: Upload HTML reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: newman-reports
+          path: reports/*.html
