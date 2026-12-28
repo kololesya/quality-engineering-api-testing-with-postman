@@ -1,185 +1,244 @@
 # Конспект: Quality Engineering — API Testing with Postman
 
-Курс Pluralsight, Nate Taylor, 3 модуля, ~47 мин. Конспект собран по практике в этом репо; английская версия с готовыми ответами для собеседования — [NOTES.en.md](NOTES.en.md).
+Курс Pluralsight, Nate Taylor, 3 модуля, ~47 мин. Сценарий курса: ты новый QA в Globomantics, тестируешь HR API (employees / departments / roles). Конспект сверен с транскриптом; блоки **«В этом репо»** — что сделано на практике сверх лекций. Английская версия с ответами для собеседования — [NOTES.en.md](NOTES.en.md).
 
 ---
 
 ## Модуль 1. Testing Isolated Requests
 
-### Где API-тесты в пирамиде тестирования
+### Пирамида тестирования (версия курса)
 
 ```
-        UI / E2E        мало, медленные, хрупкие
-      ─────────────
-     API / интеграция   ← здесь: быстрые, стабильные, проверяют бизнес-логику
-   ───────────────────
-        Unit            много, самые быстрые
+          API tests        ← вершина: меньше всего, дороже всего
+      ─────────────────
+      Integration tests    логика + реальная БД
+   ───────────────────────
+         Unit tests        основание: много, дёшево
 ```
 
-API-тест не зависит от вёрстки и браузера, выполняется за миллисекунды (вся коллекция здесь — ~0.3 с) и проверяет то же, что UI, только без UI.
+API-тесты **дороже** юнит-тестов в двух смыслах:
+- **писать** — тест проходит весь путь: вызов → код → БД → ответ, а не одну функцию;
+- **запускать** — выполняется весь код между клиентом и сервером, это медленнее.
 
-### Запрос и скрипт — разные вещи
+Зато они дают уверенность, что все клиенты, которые ходят в один API, получают правильное поведение и данные.
 
-| | Запрос | Скрипт |
-|---|---|---|
-| Что это | метод + URL + headers + body | JavaScript во вкладке **Scripts** |
-| Аналог в REST Assured | `given()...when().post()` | `then().statusCode(...)` |
-| Без него | нечего проверять | проверяет человек глазами = ручное тестирование |
+> В классической пирамиде (Cohn) наверху UI/E2E, а API — посередине. В курсе UI нет, поэтому API на вершине. На собесе называй обе и объясняй логику: чем выше, тем дороже и меньше тестов.
 
-Запрос без скрипта в Runner/Newman считается «выполненным» даже на 500. Только assertions превращают его в автотест.
+### Анатомия запроса
 
-### Два вида скриптов
+Любой запрос в Postman — 5 частей: **verb**, **URL**, **headers**, **body**, **response**.
 
-| Вкладка | Когда | Для чего |
-|---|---|---|
-| **Before request** (pre-request) | до отправки | подготовка данных: уникальное имя, токен, дата |
-| **After response** (post-response, раньше «Tests») | после ответа | проверки, сохранение данных из ответа в переменные |
-
-Типичная ошибка: проверки в Before request — там `pm.response` ещё нет.
-
-### Синтаксис
-
-```js
-pm.test("Status code is 400", () => {           // имя = утверждение, видно в отчёте
-    pm.response.to.have.status(400);            // встроенная проверка Postman
-});
-
-pm.test("Empty name is rejected", () => {
-    const body = pm.response.json();            // текст ответа → JS-объект
-    pm.expect(body.error).to.eql("Name is required");   // Chai BDD
-});
-```
-
-| Что проверить | Как |
+| Verb | Зачем |
 |---|---|
-| статус | `pm.response.to.have.status(200)` |
-| время | `pm.expect(pm.response.responseTime).to.be.below(500)` |
-| поле равно | `pm.expect(body.id).to.eql(2)` |
-| тип | `pm.expect(body.name).to.be.a("string")` |
-| поля есть | `pm.expect(obj).to.include.keys("id", "name")` |
-| пусто | `pm.expect(body).to.be.empty` |
-| схема | `pm.response.to.have.jsonSchema(schema)` |
-| сырой текст | `pm.response.text()` |
+| GET | получить |
+| POST | создать |
+| PATCH | частично обновить |
+| DELETE | удалить |
 
-### Правила хорошего теста
+Body почти всегда **raw**. Для POST указывают `Content-Type: application/json` — сервер должен знать, что за данные пришли (Postman ставит его сам, если выбрать raw → JSON).
 
-1. **Статуса мало.** 400 приходит на любую ошибку валидации — проверяй и *причину* (текст ошибки), иначе сломанная проверка имени спрячется за ошибкой роли.
-2. **Проверяй, что пришло то, что просили.** `GET /employees/2` с ответом про сотрудника 1 пройдёт тесты «есть поля» и «200». Нужен тест `body.id === requestedId`.
-3. **Не хардкодь то, что лежит в переменной.** `Number(pm.collectionVariables.get("employeeId"))` — переменные всегда строки, в ответе число; `to.eql` строгий.
-4. **`include.keys`, а не `have.keys`.** `have.keys` требует *точный* набор — упадёт на сотруднике с необязательным `managerId`.
-5. **Сначала проверь, что массив не пустой**, потом `forEach` — иначе на `[]` ноль проверок и ложный зелёный.
-6. **Граничные значения.** `"name": ""` сильнее, чем отсутствие поля: проверяет и `undefined`, и пустую строку.
-7. **Имя теста совпадает с проверкой.** В отчёте видно только имя.
-8. **`eql` vs `equal`**: `eql` — по содержимому, `equal` — `===` (на объектах упадёт).
+### SOAP
 
-### Известный баг ≠ красный прогон
+- Тело — XML-**Envelope** с **Body**, внутри — вызываемая операция и её параметры (пример курса: `CelsiusToFahrenheit`).
+- Ответ — тоже Envelope → Body → `...Response` → `...Result`.
+- Обязателен заголовок `Content-Type: application/soap+xml; charset=utf-8`: без типа и кодировки сервер не разберёт запрос.
+- Глагол обычно POST, всё остальное — как с REST.
 
-```js
-// BUG-1: non-existent managerId → 500 instead of 400
-pm.test.skip("Non-existent manager is rejected with 400", () => { ... });
+### REST и запуск стенда
+
+```bash
+npm run start:dev   # :3000, первая сотрудница — Alice
+npm run start:qa    # :3001, первый — Noah (код тот же, данные другие)
 ```
 
-Тест написан, баг задокументирован, CI зелёный, в отчёте — *skipped*. После фикса убираешь `.skip` — это регрессионный тест.
+### Окружения и переменные
 
-### Переменные и окружения
+Проблема: один и тот же запрос нужно гонять на dev, QA, prod — менять URL руками больно.
 
-Области видимости (от слабой к сильной): **global → collection → environment → data (CSV/JSON) → local**. При совпадении имён побеждает более сильная.
+Решение — **environment**: набор переменных со своими значениями.
+- Два типичных отличия между окружениями: **host URL** и **аутентификация**.
+- Создать `Development` → переменная `baseurl` = `http://localhost:3000` → **Save**.
+- Environments → `⋯` → **Duplicate** → переименовать в `QA` → `:3001`.
+- В URL: набрать `{{` — автодополнение предложит `baseurl` → `{{baseurl}}/employees`.
+- Переключил окружение в правом верхнем углу → тот же запрос ушёл на другой сервер.
+- Тип переменной: **default** или **secret** (для токенов).
+- У переменной два значения: **initial** (уходит в экспорт и команде) и **current** (локальное, только у тебя).
 
-| Где | Пример здесь |
-|---|---|
-| Environment | `baseUrl`: QA = `:3001`, PROD = `:3000` — одна коллекция, разные стенды |
-| Collection | `employeeId = 2`, `nonExistEmployeeId = 9999` |
-
-**Подвох экспорта:** экспортируется только *initial / shared value*. Локальное *current value* остаётся у тебя → в Newman/CI переменная пустая.
-
-Данные в QA и PROD разные (сотрудник 1 — Noah / Alice), поэтому проверяем структуру и правила, а не конкретные имена.
+> **В этом репо:** окружения `QA` (`:3001`) и `PROD` (`:3000`), переменная `baseUrl`. Подвох экспорта: в Newman/CI попадает только initial/shared value — current останется пустым.
 
 ---
 
 ## Модуль 2. Testing Collections of Requests
 
-### Коллекция и Runner
+### Коллекции
 
-Коллекция = папки + запросы, выполняются **по порядку**. Collection Runner (или Newman) гонит все запросы и собирает результат: сколько assertions прошло/упало/пропущено.
+Коллекция — переносимый набор запросов: можно переиспользовать, автоматизировать, шарить. Новому человеку достаточно открыть коллекцию, чтобы понять, что умеет API.
 
-### Цепочки (chaining)
+Создать: **New → Collection** или `+` у Collections → Blank collection. Добавить запрос: `⋯` у коллекции → **Add request**.
 
-Запросы обмениваются данными через переменные:
+### Как организовать коллекции (практики курса)
+
+| Паттерн | Что внутри | Зачем |
+|---|---|---|
+| **Endpoints** | папка на каждый эндпоинт (employee, role, department) | документация; у каждого эндпоинта есть запрос |
+| **Key flows** | редкие или важные сценарии (пример: новый отдел → новая роль → сотрудник) | тестировать флоу ещё до UI и после него |
+| **По типу тестов** | smoke, performance, regression | разные коллекции — разная частота запуска |
+
+### Первый тест
+
+**Scripts → Post-response** — выполняется после ответа сервера, здесь живут проверки.
 
 ```js
-// Before request — уникальные данные, повторные прогоны не конфликтуют
-pm.collectionVariables.set("uniqueName", `Test Employee ${Date.now()}`);
-
-// After response «Create employee» — передать id дальше
-pm.collectionVariables.set("createdEmployeeId", pm.response.json().id);
+pm.test("Status code is 201", () => {
+    pm.expect(pm.response.code).to.eql(201);
+});
 ```
 
-Следующие запросы используют `{{createdEmployeeId}}` в URL.
+- `pm` — глобальный объект Postman, подключается автоматически.
+- `pm.test(имя, функция)` — имя видно во вкладке **Test Results**; внутри функции — любой JS.
+- `pm.expect(...)` — сама проверка; `pm.response` — ответ, `.code` — HTTP-статус.
+- Негативный кейс: **Duplicate** запроса → убрать `name` из body → ждать `400`. Статус в ответе красный, а тест зелёный — так и должно быть: тест проверяет ожидание, а не «успешность» запроса.
 
-### CRUD lifecycle
+### Collection variables и управление флоу
+
+Задача курса — регрессия на починенный баг: **PATCH сотрудника с несуществующей ролью** должен давать 400. Ограничения: TestEmployee есть не во всех окружениях, id разные, роли разные → хардкодить нельзя.
+
+Коллекция **Regression Tests** → папка **Update Employee With Invalid Role**:
 
 ```
-POST   /employees            → 201, имя совпадает     ← сохранили id
-GET    /employees/{id}       → 200, тот же сотрудник
-PATCH  /employees/{id}       → 200, роль изменилась, имя нет
-DELETE /employees/{id}       → 200
-GET    /employees/{id}       → 404                    ← проверка, что удалилось
+1. GET   {{baseurl}}/employees?name=TestEmployee
+         post-response: есть результат → set testEmployeeId
+                        пусто         → unset testEmployeeId
+2. POST  {{baseurl}}/employees  (создать TestEmployee)
+         pre-request:   testEmployeeId уже есть → пропустить запрос
+         post-response: set testEmployeeId из ответа
+3. PATCH {{baseurl}}/employees/{{testEmployeeId}}  body: roleId 99
+         post-response: статус 400
 ```
 
-Тест **сам за собой убирает** — база после прогона такая же, как до. Это делает тесты повторяемыми (idempotent).
+```js
+// 1. post-response
+const employees = pm.response.json();
+if (employees.length === 0) {
+    pm.collectionVariables.unset("testEmployeeId");
+} else {
+    pm.collectionVariables.set("testEmployeeId", employees[0].id);
+}
 
-### Изоляция vs цепочка
+// 2. pre-request
+if (pm.collectionVariables.get("testEmployeeId")) {
+    pm.execution.skipRequest();
+}
+```
 
-| | Изолированные (модуль 1) | Цепочка (модуль 2) |
-|---|---|---|
-| Порядок | не важен | важен |
-| Падение одного | не влияет на другие | ломает следующие |
-| Данные | заранее в базе (seed) | создаются тестом |
-| Плюс | стабильно, легко дебажить | проверяет реальный сценарий пользователя |
+Ключевые моменты:
+- **Query-параметры** можно писать в URL (`?name=TestEmployee`) или в таблицу **Params** — синхронизируются.
+- Без проверки на пустой массив скрипт падает: `TypeError: Cannot read properties of undefined (reading 'id')` — ошибки скриптов смотри в **Console** (внизу окна).
+- Переменная коллекции видна во вкладке **Variables** коллекции (зелёная точка = есть значения).
+- Нерезолвленная переменная в URL подсвечивается **красным**.
+- Запуск всей коллекции: `⋯` → **Run** → Advanced settings → **Keep variable values** ✓ — иначе значения, выставленные в прогоне, не сохранятся.
+- **Pre-request** скрипт может не только готовить данные, но и **управлять флоу** — пропускать запрос.
+
+Курс предлагает доработать: добавить позитивный кейс (валидная роль → успех) и в pre-request брать список ролей, чтобы «несуществующая» роль гарантированно не существовала.
+
+### Скрипты уровня коллекции
+
+У коллекции тоже есть **Scripts** (pre-request / post-response) — выполняются **для каждого** запроса. Пример — логирование:
+
+```js
+console.log("Just executed", pm.execution.location);  // [коллекция, папка, запрос]
+```
+
+> **В этом репо:**
+> - папки Employees / Departments / Roles = паттерн **Endpoints**;
+> - **Employee lifecycle (chained)**: POST → GET → PATCH → DELETE → 404, id передаётся через `pm.collectionVariables.set`, уникальное имя — `Date.now()` в pre-request; цепочка за собой убирает;
+> - чего нет и стоит добавить: курсовой **PATCH с несуществующей ролью**.
+
+### Правила хорошего теста (из практики)
+
+1. **Статуса мало** — проверяй и причину (текст ошибки): 400 приходит на любую ошибку валидации.
+2. **Пришло то, что просили:** `body.id === Number(pm.collectionVariables.get("employeeId"))` — переменные всегда строки.
+3. **`include.keys`, а не `have.keys`** — у части сотрудников есть `managerId`, у части нет.
+4. **Массив не пустой** до `forEach`, иначе `[]` даст ложный зелёный.
+5. **Граничные значения:** `"name": ""` сильнее, чем отсутствие поля.
+6. **Имя теста = проверка** — в отчёте видно только имя.
+7. **Известный баг** → `pm.test.skip` с ID бага: прогон зелёный, баг виден, после фикса убрать `.skip`.
+8. **`eql` vs `equal`:** `eql` — по содержимому, `equal` — `===`.
+
+| Что проверить | Как |
+|---|---|
+| статус | `pm.response.to.have.status(200)` или `pm.expect(pm.response.code).to.eql(200)` |
+| время | `pm.expect(pm.response.responseTime).to.be.below(500)` |
+| поле | `pm.expect(body.id).to.eql(2)` |
+| тип | `pm.expect(body.name).to.be.a("string")` |
+| поля есть | `pm.expect(obj).to.include.keys("id", "name")` |
+| пусто | `pm.expect(body).to.be.empty` |
+| схема | `pm.response.to.have.jsonSchema(schema)` |
 
 ---
 
 ## Модуль 3. Automating Test Runs
 
-### Newman vs Postman CLI
+### Postman CLI vs Newman
 
-| | Newman | Postman CLI |
+Оба от Postman.
+
+| | Postman CLI | Newman |
 |---|---|---|
-| Ставится | `npm i newman` | скрипт с сайта Postman |
-| Коллекция | JSON-файл из репо | из облака по ID (+ API key) |
-| Отчёты | репортеры: `cli`, `junit`, `htmlextra` | результаты в Postman cloud |
-| Здесь | ✓ — без аккаунта и секретов | так сделано в репо автора |
+| Исходники | закрытые | open source |
+| Результаты | отправляются в Postman автоматически (вкладка **Runs** коллекции) | локально: репортеры `cli`, `junit`, `htmlextra` |
+| Логин | `postman login` с API key | не нужен |
+| Коллекция | по ID из облака | JSON-файл |
+| Доп. | проверка API-определений на security policies | — |
+| Выбор автора курса | ✓ | пользовался раньше |
+
+### Postman CLI по шагам
 
 ```bash
-newman run postman/org-api.postman_collection.json \
-  -e postman/qa.postman_environment.json \
-  -r cli,htmlextra --reporter-htmlextra-export reports/qa-report.html
+postman -v                                   # установлен?
+postman login                                # вставить API key
+postman collection run <collectionId>        # упадёт: нет переменных окружения
+postman collection run <collectionId> --environment <envId>   # или -e
+postman collection run <collectionId> --env-var "baseurl=http://localhost:3000"
 ```
 
-Exit code ≠ 0 при упавшем assertion → CI-джоба красная.
+- **API key:** аватар → Settings → **API Keys** → Generate → скопировать сразу (второй раз полностью не покажут).
+- **ID коллекции / окружения:** выбрать → иконка **Info** справа → Copy.
+- Полезные флаги: `--bail` (стоп на первой ошибке), `--timeout-request <ms>`, `--verbose` (запрос + ответ целиком — для дебага).
 
-### CI (GitHub Actions)
+### CI/CD
 
-1. `npm ci`
-2. поднять API (`node index.js env:qa &`) и дождаться, пока ответит
-3. `npm run test:api:qa`, `npm run test:api:prod` (второй с `if: always()` — бежит, даже если первый упал)
-4. `upload-artifact` с HTML-отчётами (`if: always()` — отчёт нужен именно когда упало)
+- Коллекция → **Run** → **Automate runs via CLI** → готовая команда + ссылка **Configure CI/CD** → выбрать провайдера (GitHub Actions) и ОС → скопировать YAML.
+- Шаги YAML: установить CLI → `postman login --with-api-key ${{ secrets.POSTMAN_API_KEY }}` → `postman collection run ... -e ...`.
+- **API key никогда не в файле пайплайна** — только через secrets.
+- `-i <folderId>` — запустить только папку; можно вызвать run несколько раз для разных папок.
+- Тест против `localhost` в облачном CI упадёт — нужно отдельное окружение для CI.
+- Типичная ошибка: забыли добавить секрет → падает шаг **login**, а не шаг тестов.
 
-### Окружения в CI и прод
+> **В этом репо** выбран Newman: коллекция и окружения лежат JSON-ом в `postman/`, CI сам поднимает API на `:3000` и `:3001` — ни аккаунта, ни секретов не нужно, проблемы «localhost в облаке» нет. Отчёты — `htmlextra` в артефактах.
 
-Мутирующие тесты (POST/PATCH/DELETE) на настоящий прод не запускают: на проде — только read-only smoke (GET + статусы). Здесь «PROD» — локальный стенд на `:3000`, поэтому полный прогон безопасен.
+### Стратегии тестирования: вершина пирамиды — сама пирамида
+
+| Коллекция | Что внутри | Когда запускать |
+|---|---|---|
+| **Full regression** | все запросы с тестами | при деплое на staging/prod, по ночам — долгая |
+| **Smoke** | самые частые запросы (список сотрудников, создать, обновить; без delete, ролей, отделов) | на **каждый** билд/пуш |
+| **Performance** | проверки времени ответа | раз в день или в неделю |
+
+Smoke ловит крупное сразу; что пропустил — найдёт ночная регрессия.
 
 ---
 
-## Что спросят на собеседовании (кратко)
+## Вопросы для собеседования
 
-- Чем API-тест лучше UI-теста и где он в пирамиде
-- Запрос vs скрипт, pre-request vs post-response
-- Как проверить, что ответ правильный, кроме статуса
-- Области видимости переменных, initial vs current
-- Как запустить Postman-тесты в CI (Newman), что с секретами
-- Как передать данные между запросами
+- Где API-тесты в пирамиде и почему они дороже юнитов
+- Из чего состоит запрос; чем SOAP отличается от REST в Postman
+- Environment vs collection variables; initial vs current value
+- Pre-request vs post-response; как скрипт может пропустить запрос
+- Как проверить ответ, кроме статуса
+- Как сделать тест, не зависящий от данных окружения
+- Postman CLI vs Newman; как подключить к CI, где хранить API key
+- Smoke vs regression vs performance — что и когда запускать
 - Что делать с известным багом в автотестах
-- Как сделать тесты повторяемыми
 
-Ответы на английском — в [NOTES.en.md](NOTES.en.md#interview-answers).
+Ответы — в [NOTES.en.md](NOTES.en.md#interview-answers).
